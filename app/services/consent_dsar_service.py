@@ -10,7 +10,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Candidate, ConsentRecord, DSARRequest, VaultRecord
+from app.db.models import Candidate, ConsentRecord, DeletionReceipt, DSARRequest, VaultRecord
 from app.security.auth import AppError
 from app.services.audit_service import AuditService
 from app.services.outbox_service import OutboxService
@@ -120,17 +120,58 @@ class ConsentDSARService:
 
         cand = (await session.execute(select(Candidate).where(Candidate.id == candidate_id))).scalar_one_or_none()
         if cand is None:
-            raise AppError(404, "CANDIDATE_NOT_FOUND", f"Candidate '{candidate_id}' not found.")
-
-        receipt = await self.retention.purge_candidate_immediately(
-            session,
-            candidate=cand,
-            trigger="consent_withdrawn",
-            executed_by=actor_id,
-            actor_role=actor_role,
-            reason=reason,
-            as_of=now,
-        )
+            # Cross-service flow: candidate profile lives in Agent/Workbench while Vault holds tokens & consents
+            vault_rows = (
+                await session.execute(
+                    select(VaultRecord).where(
+                        VaultRecord.owner_candidate_id == candidate_id,
+                        VaultRecord.shredded.is_(False),
+                    )
+                )
+            ).scalars().all()
+            if not consents and not vault_rows:
+                raise AppError(404, "CANDIDATE_NOT_FOUND", f"Candidate '{candidate_id}' not found.")
+            for vr in vault_rows:
+                await self.vault.shred_record(vr, as_of=now)
+            audit_entry = await self.audit.record(
+                session,
+                actor_id=actor_id,
+                actor_role=actor_role,
+                action="delete",
+                resource_type="candidate",
+                resource_id=candidate_id,
+                outcome="allowed",
+                reason=reason,
+                details={
+                    "trigger": "consent_withdrawn",
+                    "shredded_tokens": len(vault_rows),
+                    "deleted_messages": 0,
+                    "cross_service_vault_only": True,
+                    "as_of": now.isoformat(),
+                },
+            )
+            receipt = DeletionReceipt(
+                target_type="candidate",
+                target_id=candidate_id,
+                trigger="consent_withdrawn",
+                shredded_tokens_count=len(vault_rows),
+                deleted_messages_count=0,
+                executed_by=actor_id,
+                audit_seq=audit_entry.seq,
+                executed_at=now,
+            )
+            session.add(receipt)
+            await session.flush()
+        else:
+            receipt = await self.retention.purge_candidate_immediately(
+                session,
+                candidate=cand,
+                trigger="consent_withdrawn",
+                executed_by=actor_id,
+                actor_role=actor_role,
+                reason=reason,
+                as_of=now,
+            )
 
         await self.outbox.enqueue(
             session,

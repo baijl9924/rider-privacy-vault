@@ -101,7 +101,8 @@ def decode_staff_jwt(token: str, secret: str, algorithm: str = "HS256") -> Staff
     except jwt.PyJWTError as exc:
         raise AppError(401, "INVALID_TOKEN", "Invalid staff Bearer JWT.") from exc
 
-    if payload.get("token_type") != "staff":
+    tok_kind = payload.get("token_type") or payload.get("typ") or payload.get("type")
+    if tok_kind != "staff":
         raise AppError(401, "INVALID_TOKEN_TYPE", "Expected a staff Bearer JWT.")
 
     try:
@@ -146,7 +147,7 @@ def decode_candidate_session_token(token: str, secret: str, algorithm: str = "HS
             token,
             secret,
             algorithms=[algorithm],
-            options={"require": ["sub", "sid", "exp", "iat"]},
+            options={"require": ["sub", "exp", "iat"]},
         )
     except AppError:
         raise
@@ -155,10 +156,15 @@ def decode_candidate_session_token(token: str, secret: str, algorithm: str = "HS
     except jwt.PyJWTError as exc:
         raise AppError(401, "INVALID_SESSION", "Invalid candidate session token.") from exc
 
-    if payload.get("token_type") != "candidate_session":
+    tok_kind = payload.get("token_type") or payload.get("typ") or payload.get("type")
+    if tok_kind not in ("candidate_session", "candidate"):
         raise AppError(401, "INVALID_TOKEN_TYPE", "Expected a candidate session token.")
+
+    sid = payload.get("sid") or payload.get("session_id")
+    if not sid:
+        raise AppError(401, "INVALID_SESSION", "Candidate session token missing session identifier.")
 
     return CandidatePrincipal(
         candidate_id=str(payload["sub"]),
-        session_id=str(payload["sid"]),
+        session_id=str(sid),
     )
