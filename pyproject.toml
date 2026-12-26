@@ -1,0 +1,13 @@
+[project]
+name = "rider-privacy-vault"
+version = "1.0.0"
+description = "Rider Recruitment Agent Platform - Task 5/5 Data Security & Compliance Module"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = "-v --tb=short"
